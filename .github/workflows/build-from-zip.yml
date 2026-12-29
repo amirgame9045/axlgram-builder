@@ -24,15 +24,15 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Find and Extract New Source ZIP
+      - name: Find and Extract Source ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_FILE="Axlgram-GitHub-APK-ready-fixed-source.zip"
+          ZIP_FILE="Axlgram-GitHub-APK-ready-fixed-source-v2.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::New source ZIP not found: $ZIP_FILE"
+            echo "::error::Source ZIP not found: $ZIP_FILE"
             exit 1
           fi
 
@@ -175,8 +175,7 @@ jobs:
             exit 1
           fi
 
-          echo "APK files generated successfully."
-
+          echo "APK files generated:"
           find "$DEBUG_DIR" "$RELEASE_DIR" -type f -name '*.apk'
 
       - name: Upload APK Artifacts
