@@ -1,4 +1,5 @@
-name: Build Axlgram APK
+
+name: Build AXLGram APK
 
 on:
   workflow_dispatch:
@@ -29,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="Axlgram-GitHub-APK-ready-fixed-source-v2.zip"
+          ZIP_FILE="AXLGram-better-than-telegram-ui-features-v3.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
             echo "::error::Source ZIP not found: $ZIP_FILE"
@@ -45,6 +46,7 @@ jobs:
 
           if [ "${#WRAPPERS[@]}" -ne 1 ]; then
             echo "::error::Expected exactly one Gradle wrapper."
+            find source -maxdepth 5 -type f -name gradlew
             exit 1
           fi
 
@@ -74,9 +76,13 @@ jobs:
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
-            "build-tools;35.0.0"
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
 
           yes | sdkmanager --licenses >/dev/null || true
+
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install TDLib Dependencies
         shell: bash
@@ -94,7 +100,23 @@ jobs:
             perl \
             curl \
             unzip \
-            python3
+            python3 \
+            pkg-config \
+            ninja-build
+
+      - name: Validate Project Files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          test -f settings.gradle || test -f settings.gradle.kts
+          test -f gradlew
+          test -f app/build.gradle || test -f app/build.gradle.kts
+          test -f scripts/build-tdlib.sh
+
+          echo "Project structure validated."
 
       - name: Restore TDLib Cache
         uses: actions/cache/restore@v4
@@ -103,7 +125,7 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/app/src/main/jniLibs
           key: tdlib-${{ hashFiles('source/**/scripts/tdlib.commit', 'source/**/scripts/build-tdlib.sh') }}-arm64-x86_64
 
-      - name: Build Official TDLib
+      - name: Build TDLib
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -128,6 +150,7 @@ jobs:
       - name: Prepare Gradle
         shell: bash
         run: |
+          set -euo pipefail
           chmod +x "$PROJECT_DIR/gradlew"
 
       - name: Run Core Tests
