@@ -1,76 +1,126 @@
-name: Build Axlgram APK from uploaded ZIP
+
+name: Build Axlgram APK from ZIP Source
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
     paths:
-      - '*.zip'
-      - '.github/workflows/build-from-zip.yml'
+      - "*.zip"
+      - ".github/workflows/build-from-zip.yml"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Extract ZIP, Build TDLib and APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 350
+
     steps:
-      - name: Checkout repository (ZIP only)
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Find and extract project ZIP
+      - name: Find and Extract Source ZIP
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit)"
-          if [[ -z "$ZIP_FILE" ]]; then
-            echo 'No project ZIP found in repository root.'
-            exit 1
-          fi
-          mkdir -p "$GITHUB_WORKSPACE/unpacked"
-          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/unpacked"
-          PROJECT_DIR="$(find "$GITHUB_WORKSPACE/unpacked" -type f -name gradlew -printf '%h\n' -quit)"
-          if [[ -z "$PROJECT_DIR" ]]; then
-            echo 'ZIP extracted, but no Gradle wrapper (gradlew) was found.'
-            find "$GITHUB_WORKSPACE/unpacked" -maxdepth 3 -type f | head -80
-            exit 1
-          fi
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found Android project at: $PROJECT_DIR"
 
-      - name: Set up Java 17
+          ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)"
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Axlgram source ZIP not found."
+            exit 1
+          fi
+
+          mkdir -p source
+          unzip -q "$ZIP_FILE" -d source
+
+          PROJECT_DIR="$(find source -type f -name gradlew | head -n 1)"
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Gradle wrapper not found in ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$PROJECT_DIR")"
+          PROJECT_DIR="$(realpath "$PROJECT_DIR")"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Android project found at: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install native build dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake gperf php-cli perl make git curl unzip pkg-config
+      - name: Install TDLib Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git \
+            cmake \
+            make \
+            gperf \
+            php-cli \
+            perl \
+            curl \
+            unzip \
+            python3
 
-      - name: Build TDLib native libraries
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: bash scripts/build-tdlib.sh
+      - name: Restore TDLib Native Library Cache
+        uses: actions/cache/restore@v4
+        id: tdlib-cache
+        with:
+          path: ${{ env.PROJECT_DIR }}/app/src/main/jniLibs
+          key: tdlib-${{ hashFiles('source/**/scripts/tdlib.commit', 'source/**/scripts/build-tdlib.sh') }}
 
-      - name: Build Debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
+      - name: Build Official TDLib for Android
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          chmod +x scripts/build-tdlib.sh
+          ABIS="arm64-v8a x86_64" ./scripts/build-tdlib.sh
+
+      - name: Save TDLib Native Library Cache
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.PROJECT_DIR }}/app/src/main/jniLibs
+          key: tdlib-${{ hashFiles('source/**/scripts/tdlib.commit', 'source/**/scripts/build-tdlib.sh') }}
+
+      - name: Run Core Tests
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          chmod +x gradlew
+          ./gradlew :core:test --no-daemon
+
+      - name: Build Debug and Release APK
         env:
           TD_API_ID: ${{ secrets.TD_API_ID }}
           TD_API_HASH: ${{ secrets.TD_API_HASH }}
-        run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+          ./gradlew :app:assembleDebug :app:assembleRelease --no-daemon
 
-      - name: Upload APK artifact
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: axlgram-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          name: axlgram-apks
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
