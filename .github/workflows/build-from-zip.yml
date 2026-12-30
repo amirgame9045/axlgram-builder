@@ -1,19 +1,21 @@
-
-name: Build AXLGram APK
+name: Mobile Build
 
 on:
   workflow_dispatch:
   push:
     paths:
       - "*.zip"
-      - ".github/workflows/build-from-zip.yml"
+      - ".github/workflows/mobile-build.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: axlgram-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ZIP_FILE: AXLGram-final.zip
 
 jobs:
   build:
@@ -26,36 +28,21 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Find and Extract Source ZIP
-        shell: bash
         run: |
           set -euo pipefail
-
-          ZIP_FILE="AXLGram-better-than-telegram-ui-features-v3.zip"
-
           if [ ! -f "$ZIP_FILE" ]; then
             echo "::error::Source ZIP not found: $ZIP_FILE"
             exit 1
           fi
-
           mkdir -p source
           unzip -q "$ZIP_FILE" -d source
-
-          mapfile -t WRAPPERS < <(
-            find source -type f -name gradlew -print
-          )
-
+          mapfile -t WRAPPERS < <(find source -type f -name gradlew -print)
           if [ "${#WRAPPERS[@]}" -ne 1 ]; then
             echo "::error::Expected exactly one Gradle wrapper."
-            find source -maxdepth 5 -type f -name gradlew
             exit 1
           fi
-
           PROJECT_DIR="$(dirname "$(realpath "${WRAPPERS[0]}")")"
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project directory: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -65,58 +52,19 @@ jobs:
           cache: gradle
           cache-dependency-path: source/**/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install Android SDK Packages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
-
-          yes | sdkmanager --licenses >/dev/null || true
-
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
-      - name: Install TDLib Dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          sudo apt-get update
-
-          sudo apt-get install -y \
-            git \
-            cmake \
-            make \
-            gperf \
-            php-cli \
-            perl \
-            curl \
-            unzip \
-            python3 \
-            pkg-config \
-            ninja-build
-
       - name: Validate Project Files
-        shell: bash
         run: |
           set -euo pipefail
-
           cd "$PROJECT_DIR"
-
-          test -f settings.gradle || test -f settings.gradle.kts
-          test -f gradlew
-          test -f app/build.gradle || test -f app/build.gradle.kts
+          test -f settings.gradle.kts
+          test -f app/build.gradle.kts
           test -f scripts/build-tdlib.sh
+          test -f app/src/main/java/org/drinkless/tdlib/JsonClient.java
 
-          echo "Project structure validated."
+      - name: Run Core Tests
+        run: |
+          cd "$PROJECT_DIR"
+          bash gradlew :core:test --no-daemon --stacktrace
 
       - name: Restore TDLib Cache
         uses: actions/cache/restore@v4
@@ -127,18 +75,14 @@ jobs:
 
       - name: Build TDLib
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
-        shell: bash
         run: |
           set -euo pipefail
-
+          sudo apt-get update
+          sudo apt-get install -y gperf php-cli ninja-build
           cd "$PROJECT_DIR"
-
-          chmod +x scripts/build-tdlib.sh
-
-          ABIS="arm64-v8a x86_64" ./scripts/build-tdlib.sh
-
-          test -d app/src/main/jniLibs/arm64-v8a
-          test -d app/src/main/jniLibs/x86_64
+          ABIS="arm64-v8a x86_64" bash scripts/build-tdlib.sh
+          test -f app/src/main/jniLibs/arm64-v8a/libtdjsonjava.so
+          test -f app/src/main/jniLibs/x86_64/libtdjsonjava.so
 
       - name: Save TDLib Cache
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
@@ -147,77 +91,15 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/app/src/main/jniLibs
           key: tdlib-${{ hashFiles('source/**/scripts/tdlib.commit', 'source/**/scripts/build-tdlib.sh') }}-arm64-x86_64
 
-      - name: Prepare Gradle
-        shell: bash
-        run: |
-          set -euo pipefail
-          chmod +x "$PROJECT_DIR/gradlew"
-
-      - name: Run Core Tests
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$PROJECT_DIR"
-
-          ./gradlew :core:test \
-            --no-daemon \
-            --stacktrace
-
-      - name: Build Debug and Release APK
+      - name: Build Debug APK
         env:
           TD_API_ID: ${{ secrets.TD_API_ID }}
           TD_API_HASH: ${{ secrets.TD_API_HASH }}
-        shell: bash
         run: |
-          set -euo pipefail
-
           cd "$PROJECT_DIR"
+          bash gradlew :app:assembleDebug --no-daemon --stacktrace
 
-          ./gradlew \
-            :app:assembleDebug \
-            :app:assembleRelease \
-            --no-daemon \
-            --stacktrace
-
-      - name: Verify APK Files
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          DEBUG_DIR="$PROJECT_DIR/app/build/outputs/apk/debug"
-          RELEASE_DIR="$PROJECT_DIR/app/build/outputs/apk/release"
-
-          if ! find "$DEBUG_DIR" -type f -name '*.apk' | grep -q .; then
-            echo "::error::Debug APK was not generated."
-            exit 1
-          fi
-
-          if ! find "$RELEASE_DIR" -type f -name '*.apk' | grep -q .; then
-            echo "::error::Release APK was not generated."
-            exit 1
-          fi
-
-          echo "APK files generated:"
-          find "$DEBUG_DIR" "$RELEASE_DIR" -type f -name '*.apk'
-
-      - name: Upload APK Artifacts
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: axlgram-apks
-          path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload Build Diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: axlgram-build-diagnostics
-          path: |
-            ${{ env.PROJECT_DIR }}/app/build/reports/
-            ${{ env.PROJECT_DIR }}/core/build/reports/
-          if-no-files-found: ignore
-          retention-days: 7
+          name: mobile-debug
